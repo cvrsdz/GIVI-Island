@@ -44,7 +44,10 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
       - name: Prepare release
         run: |
-          cp GIVI-Island/app/build/outputs/apk/debug/app-debug.apk GIVI-Island.apk
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out GIVI-Island.apk GIVI-Island/app/build/outputs/apk/debug/app-debug.apk
+          "$signer" verify --verbose --print-certs GIVI-Island.apk | tee signing-check.txt
+          grep -Fi 'certificate SHA-256 digest: 1a07304a0343cb65939591dada8856f6b932372b66f246be69b32bbefde74a66' signing-check.txt
           python - <<'PY'
           import re,json,hashlib,pathlib
           s=pathlib.Path('GIVI-Island/app/build.gradle').read_text()
