@@ -14,6 +14,10 @@ jobs:
       - name: Extract project
         run: unzip -o GIVI-Island-v0.1-source.zip
 
+      - name: Fix Java imports
+        run: |
+          find GIVI-Island/app/src -name '*.java' -exec sed -i 's/import android.media.session.\*;/import android.media.session.*;\nimport android.media.session.MediaController;/' {} +
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -35,3 +39,4 @@ jobs:
         with:
           name: GIVI-Island-v0.1
           path: GIVI-Island/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
