@@ -1,38 +1,62 @@
-name: Build GIVI Island APK
-
-on: [push, workflow_dispatch]
-
+name: Build and publish GIVI Island
+on:
+  push:
+    paths:
+      - 'GIVI-Island-v*-source.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: givi-release
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Extract project
-        run: unzip -o GIVI-Island-v0.3-source.zip -d GIVI-Island
-
+      - name: Extract newest source
+        run: |
+          archive=$(printf '%s\n' GIVI-Island-v*-source.zip | sort -V | tail -1)
+          unzip -o "$archive" -d GIVI-Island
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Install SDK
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
-
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-
-      - name: Build APK
+      - name: Restore signing key
+        env:
+          KEY: ${{ secrets.GIVI_KEYSTORE }}
+        run: |
+          test -n "$KEY" || { echo 'Missing GIVI_KEYSTORE secret'; exit 1; }
+          mkdir -p ~/.android
+          printf '%s' "$KEY" | base64 -d > ~/.android/debug.keystore
+      - name: Build
         working-directory: GIVI-Island
         run: gradle :app:assembleDebug --no-daemon
-
+      - name: Prepare release
+        run: |
+          cp GIVI-Island/app/build/outputs/apk/debug/app-debug.apk GIVI-Island.apk
+          python - <<'PY'
+          import re,json,hashlib,pathlib
+          s=pathlib.Path('GIVI-Island/app/build.gradle').read_text()
+          code=int(re.search(r'versionCode\s+(\d+)',s)[1]); name=re.search(r"versionName\s+'([^']+)'",s)[1]
+          pathlib.Path('update.json').write_text(json.dumps(dict(versionCode=code,versionName=name,sha256=hashlib.sha256(pathlib.Path('GIVI-Island.apk').read_bytes()).hexdigest(),notes='GIVI Island '+name)))
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: GIVI-Island-v0.3
-          path: GIVI-Island/app/build/outputs/apk/debug/app-debug.apk
+          name: GIVI-Island
+          path: GIVI-Island.apk
           if-no-files-found: error
+      - name: Publish
+        run: |
+          gh release view stable >/dev/null 2>&1 || gh release create stable --title 'GIVI Island' --notes 'Latest build'
+          gh release upload stable GIVI-Island.apk update.json --clobber
