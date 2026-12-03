@@ -1,37 +1,65 @@
 name: Build and publish GIVI Island
+
 on:
   push:
+    branches:
+      - main
+      - develop
+      - lab
     paths:
       - 'GIVI-Island-v*-source.zip'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+
 permissions:
   contents: write
+
 concurrency:
-  group: givi-release
+  group: givi-release-${{ github.ref_name }}
   cancel-in-progress: false
+
 jobs:
   build:
+    if: github.ref_type == 'branch' && contains(fromJSON('["main","develop","lab"]'), github.ref_name)
     runs-on: ubuntu-latest
+
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
       GH_TOKEN: ${{ github.token }}
+
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select release channel
+        run: |
+          case "$GITHUB_REF_NAME" in
+            main) CHANNEL=stable ;;
+            develop) CHANNEL=preview ;;
+            lab) CHANNEL=lab ;;
+            *) exit 1 ;;
+          esac
+          echo "CHANNEL=$CHANNEL" >> "$GITHUB_ENV"
+
       - name: Extract newest source
         run: |
           archive=$(printf '%s\n' GIVI-Island-v*-source.zip | sort -V | tail -1)
+          test -f "$archive"
           unzip -o "$archive" -d GIVI-Island
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - run: |
+
+      - name: Install Android SDK
+        run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+
       - name: Restore signing key
         env:
           KEY: ${{ secrets.GIVI_KEYSTORE }}
@@ -39,9 +67,11 @@ jobs:
           test -n "$KEY" || { echo 'Missing GIVI_KEYSTORE secret'; exit 1; }
           mkdir -p ~/.android
           printf '%s' "$KEY" | base64 -d > ~/.android/debug.keystore
+
       - name: Build
         working-directory: GIVI-Island
         run: gradle :app:assembleDebug --no-daemon
+
       - name: Prepare release
         run: |
           signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
@@ -49,17 +79,35 @@ jobs:
           "$signer" verify --verbose --print-certs GIVI-Island.apk | tee signing-check.txt
           grep -Fi 'certificate SHA-256 digest: 1a07304a0343cb65939591dada8856f6b932372b66f246be69b32bbefde74a66' signing-check.txt
           python - <<'PY'
-          import re,json,hashlib,pathlib
+          import re,json,hashlib,pathlib,os
           s=pathlib.Path('GIVI-Island/app/build.gradle').read_text()
-          code=int(re.search(r'versionCode\s+(\d+)',s)[1]); name=re.search(r"versionName\s+'([^']+)'",s)[1]
-          pathlib.Path('update.json').write_text(json.dumps(dict(versionCode=code,versionName=name,sha256=hashlib.sha256(pathlib.Path('GIVI-Island.apk').read_bytes()).hexdigest(),notes='GIVI Island '+name)))
+          code=int(re.search(r'versionCode\s+(\d+)',s)[1])
+          name=re.search(r"versionName\s+'([^']+)'",s)[1]
+          channel=os.environ['CHANNEL']
+          pathlib.Path('update.json').write_text(json.dumps(dict(
+              versionCode=code,
+              versionName=name,
+              sha256=hashlib.sha256(pathlib.Path('GIVI-Island.apk').read_bytes()).hexdigest(),
+              notes='GIVI Island '+name,
+              channel=channel
+          )))
           PY
+
       - uses: actions/upload-artifact@v4
         with:
-          name: GIVI-Island
-          path: GIVI-Island.apk
+          name: GIVI-Island-${{ env.CHANNEL }}
+          path: |
+            GIVI-Island.apk
+            update.json
           if-no-files-found: error
+
       - name: Publish
         run: |
-          gh release view stable >/dev/null 2>&1 || gh release create stable --title 'GIVI Island' --notes 'Latest build'
-          gh release upload stable GIVI-Island.apk update.json --clobber
+          if ! gh release view "$CHANNEL" >/dev/null 2>&1; then
+            if [ "$CHANNEL" = "stable" ]; then
+              gh release create "$CHANNEL" --target "$GITHUB_SHA" --title "GIVI Island Stable" --notes "Stable build" --latest
+            else
+              gh release create "$CHANNEL" --target "$GITHUB_SHA" --title "GIVI Island $CHANNEL" --notes "Experimental channel" --prerelease --latest=false
+            fi
+          fi
+          gh release upload "$CHANNEL" GIVI-Island.apk update.json --clobber
